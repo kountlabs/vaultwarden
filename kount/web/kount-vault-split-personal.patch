@@ -1,0 +1,530 @@
+Kount — "One collection per item" from the individual vault's batch bar (plan bulk-access-and-polish D11, D12; P8).
+
+The individual vault gives the shared batch bar a second optional callback, `splitPersonal`, so the entry shows there when a
+personal login is selected, the page is not the trash and the person has an eligible organisation: enabled, Confirmed, and
+`canCreateNewCollections && canEditAllCiphers` (P7's own opener rule). Every other host of the bar is unchanged, and the
+organisation vault's entry and gate are P7's. The dialog is P7's with three additions: the Organisation (one eligible: shown,
+not asked), how many of the selection are the person's own logins (organisation items, other kinds, deleted and archived items
+are left alone), and the warning that each login is permanently transferred.
+
+For each personal login, in order: build the stamp (none: stop, nothing written — P7's rule); a login with an attachment that
+has no key stops too, before anything is written (the client refuses to move it); create the collection (P7's create and its
+done / refused / unknown classes); then move the login with the client's own `cipherService.shareWithServer(login,
+organisation, [collection])`, which re-encrypts it under the organisation's key. A move that resolves is done. A rejected move
+is REFUSED only when the SDK's error is a server answer with a 4xx status (its message starts `error in response: status code
+4xx`; a transport failure's never does — docs/spike-2026-11.md P2): the login is still personal, its new collection is deleted
+(which also removes the link the server made before refusing) and the run stops. Otherwise a read-back of the login through
+`ApiService.send("GET", "/ciphers/<id>")`: in the organisation with exactly the new collection is done and the run continues;
+anything else is unknown — nothing is deleted, since a move the client gave up on may still land, and the toast says to wait,
+reload and check rather than to delete. Every login is read as a CipherView before the first write, and the run never reads
+through the cipher service (after a refused move its decrypted reads did not settle: spike P6). Cut against the tree with A1,
+P5, P6 and P7 applied; applied in name order after P7. P7's patch file is not edited; this patch makes its service's create and
+delete callable here. Strings are English in the new files; an upstream PR would move them to messages.json.
+
+diff --git a/apps/web/src/app/admin-console/organizations/collections/kount/split-personal.service.ts b/apps/web/src/app/admin-console/organizations/collections/kount/split-personal.service.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/app/admin-console/organizations/collections/kount/split-personal.service.ts
+@@ -0,0 +1,136 @@
++import { inject, Injectable } from "@angular/core";
++import { firstValueFrom } from "rxjs";
++
++import { ApiService } from "@bitwarden/common/abstractions/api.service";
++import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
++import { getUserId } from "@bitwarden/common/auth/services/account.service";
++import { CollectionId, OrganizationId, UserId } from "@bitwarden/common/types/guid";
++import { CipherService } from "@bitwarden/common/vault/abstractions/cipher.service";
++import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
++
++import { SplitCollectionsService, SplitOptions, SplitSummary } from "./split-collections.service";
++import { collectionName, encodeStamp, loginFacts } from "./split-stamp";
++
++/**
++ * The SDK's share error carries no HTTP status: a server answer's message starts with it, a transport failure's
++ * ("error in reqwest-middleware: …") never does (apps/vaultwarden-kount/docs/spike-2026-11.md P2). Only a 4xx is a
++ * definite refusal; anything else — a changed wording included — falls through to the read-back and is never deleted on.
++ */
++const REFUSED = /^error in response: status code 4\d\d\b/;
++
++function refusedByServer(error: unknown): boolean {
++  const e = error as { name?: unknown; variant?: unknown; message?: unknown } | null | undefined;
++  return (
++    e?.name === "CipherError" &&
++    e.variant === "Api" &&
++    typeof e.message === "string" &&
++    REFUSED.test(e.message)
++  );
++}
++
++/**
++ * Kount: "One collection per item" from the individual vault (plan bulk-access-and-polish D11). Each personal login is
++ * transferred to the organisation into a collection of its own, stamped for Kount Protect's Claim logins — by the
++ * client's own share call, which re-encrypts it under the organisation's key. Never reads through the cipher service
++ * during a run: the logins arrive as views, and the read-back uses the API (spike P6).
++ */
++@Injectable()
++export class SplitPersonalService {
++  private readonly splitCollections = inject(SplitCollectionsService);
++  private readonly cipherService = inject(CipherService);
++  private readonly apiService = inject(ApiService);
++  private readonly accountService = inject(AccountService);
++
++  /** Moves in order and stops at the first login that cannot be moved; never throws for a write's failure. */
++  async run(
++    organizationId: OrganizationId,
++    logins: CipherView[],
++    options: SplitOptions,
++    onDone: (done: number) => void,
++  ): Promise<SplitSummary> {
++    const userId = await firstValueFrom(this.accountService.activeAccount$.pipe(getUserId));
++    let done = 0;
++    for (const login of logins) {
++      const reason = await this.moveOne(organizationId, login, options, userId);
++      if (reason !== undefined) {
++        return { done, total: logins.length, stop: { login: login.name, reason } };
++      }
++      done += 1;
++      onDone(done);
++    }
++    return { done, total: logins.length };
++  }
++
++  /** Resolves undefined when the login is moved, or the sentence that says why it is not. */
++  private async moveOne(
++    organizationId: OrganizationId,
++    login: CipherView,
++    options: SplitOptions,
++    userId: UserId,
++  ): Promise<string | undefined> {
++    const stamp = encodeStamp(loginFacts(login, options.includeUsername));
++    if (stamp === null) {
++      return "Its website and username are too long for an External ID, so nothing was written for it. Split it alone with “Include the username in the External ID” unticked.";
++    }
++    // The client refuses to move an attachment that has no key, before any request (spike P5): check it first, so
++    // no collection is made for a login that cannot move.
++    if (login.attachments?.some((attachment) => attachment.key == null)) {
++      return "It has an attachment saved by an older app, which cannot move to an organisation, so nothing was written for it. Download that attachment, delete it from the login and attach it again, then split the login.";
++    }
++    const name = collectionName(loginFacts(login), options.pattern, options.prefix);
++
++    const created = await this.splitCollections.create(organizationId, name, stamp, userId);
++    if (created.kind === "refused") {
++      return "The vault refused its new collection.";
++    }
++    if (created.kind === "unknown") {
++      return `The vault's answer to creating its collection “${name}” could not be read, so that collection may exist. Look for it before running this again: a second run makes a second one, and Kount Protect shows the two as a duplicate until one is deleted.`;
++    }
++
++    const moved = await this.move(login, organizationId, created.value, userId);
++    if (moved === "done") {
++      return undefined;
++    }
++    if (moved === "refused") {
++      // A refused move left the login personal; the server may have linked it to the collection before refusing,
++      // and deleting the collection removes that link too (spike P2).
++      return (await this.splitCollections.remove(organizationId, created.value))
++        ? "The vault refused to move it, so its new collection was deleted. It is still in your own vault."
++        : `The vault refused to move it, and its new collection “${name}” could not be deleted: it is empty, so delete it by hand. The login is still in your own vault.`;
++    }
++    // Unknown: the move may still land. Nothing is deleted, and nothing here may advise deleting on an empty look.
++    return `Its move into the new collection “${name}” could not be confirmed. Do not claim that collection, run the split again or delete it yet: reload in a few minutes and check where the login is.`;
++  }
++
++  /**
++   * The move, then — unless the server definitely refused it — a read-back of the login: in the organisation with
++   * exactly the new collection is done (the request had landed); anything else is unknown.
++   */
++  private async move(
++    login: CipherView,
++    organizationId: OrganizationId,
++    collectionId: CollectionId,
++    userId: UserId,
++  ): Promise<"done" | "refused" | "unknown"> {
++    try {
++      await this.cipherService.shareWithServer(login, organizationId, [collectionId], userId);
++      return "done";
++    } catch (error) {
++      if (refusedByServer(error)) {
++        return "refused";
++      }
++    }
++    try {
++      const answer = await this.apiService.send("GET", "/ciphers/" + login.id, null, true, true);
++      const collections = answer?.collectionIds;
++      return answer?.organizationId === organizationId &&
++        Array.isArray(collections) &&
++        collections.length === 1 &&
++        collections[0] === collectionId
++        ? "done"
++        : "unknown";
++    } catch {
++      return "unknown";
++    }
++  }
++}
+diff --git a/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.html b/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.html
+--- a/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.html
++++ b/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.html
+@@ -2,13 +2,45 @@
+   <span bitDialogTitle>One collection per item</span>
+ 
+   <div bitDialogContent>
+-    <p>
+-      Each of the <b>{{ logins.length }}</b> selected logins gets its own collection and is moved into it. Kount Protect
+-      reads the collections and lets you claim each as an account on a tile.
+-      @if (skipped > 0) {
+-        {{ skipped }} selected {{ skipped === 1 ? "item is" : "items are" }} not a login and will be left alone.
++    @if (personal) {
++      <p data-testid="kount-split-personal-count">
++        <b>{{ logins.length }}</b> of the selected items {{ logins.length === 1 ? "is a login" : "are logins" }} of your
++        own: each gets its own collection in the organisation and is moved into it. Kount Protect reads the collections
++        and lets you claim each as an account on a tile.
++        @if (skipped > 0) {
++          {{ skipped }} selected {{ skipped === 1 ? "item is" : "items are" }} already in an organisation or not a
++          login, and will be left alone.
++        }
++      </p>
++
++      @if (organizations.length === 1) {
++        <p data-testid="kount-split-organisation-shown">
++          Organisation: <b>{{ organizations[0].name }}</b>
++        </p>
++      } @else {
++        <bit-form-field>
++          <bit-label>Organisation</bit-label>
++          <bit-select formControlName="organizationId" data-testid="kount-split-organisation">
++            @for (organization of organizations; track organization.id) {
++              <bit-option [value]="organization.id" [label]="organization.name"></bit-option>
++            }
++          </bit-select>
++        </bit-form-field>
+       }
+-    </p>
++
++      <bit-callout type="warning" data-testid="kount-split-transfer-warning">
++        Each login is <b>permanently transferred</b> to the organisation: it leaves your own vault, and the
++        organisation's Owners and Admins can see and manage it. This cannot be undone from here.
++      </bit-callout>
++    } @else {
++      <p>
++        Each of the <b>{{ logins.length }}</b> selected logins gets its own collection and is moved into it. Kount Protect
++        reads the collections and lets you claim each as an account on a tile.
++        @if (skipped > 0) {
++          {{ skipped }} selected {{ skipped === 1 ? "item is" : "items are" }} not a login and will be left alone.
++        }
++      </p>
++    }
+ 
+     <bit-radio-group formControlName="pattern" [block]="true">
+       <bit-label>Name each new collection</bit-label>
+diff --git a/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.ts b/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.ts
+--- a/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.ts
++++ b/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.ts
+@@ -7,6 +7,7 @@ import { OrganizationId } from "@bitwarden/common/types/guid";
+ import { CipherType } from "@bitwarden/common/vault/enums";
+ import { CipherRepromptType } from "@bitwarden/common/vault/enums/cipher-reprompt-type";
+ import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
++import { CipherViewLikeUtils } from "@bitwarden/common/vault/utils/cipher-view-like-utils";
+ import {
+   DIALOG_DATA,
+   DialogRef,
+@@ -18,6 +19,7 @@ import { PasswordRepromptService } from "@bitwarden/vault";
+ import { SharedModule } from "../../../../shared";
+ 
+ import { SplitCollectionsService, SplitSummary } from "./split-collections.service";
++import { SplitPersonalService } from "./split-personal.service";
+ import { collectionName, encodeStamp, loginFacts, SplitPattern } from "./split-stamp";
+ 
+ const PREVIEW_ROWS = 3;
+@@ -28,18 +30,21 @@ interface SplitCollectionsDialogParams {
+   organizationId: OrganizationId;
+   logins: CipherView[];
+   skipped: number;
++  /** Kount P8: set when the split starts from the individual vault — the organisations its logins may move to. */
++  organizations?: Organization[];
+ }
+ 
+ /** Kount: the confirm dialog of "One collection per item" (plan claim-and-sso item 2 (a)). */
+ @Component({
+   templateUrl: "split-collections-dialog.component.html",
+   imports: [SharedModule],
+-  providers: [SplitCollectionsService],
++  providers: [SplitCollectionsService, SplitPersonalService],
+ })
+ export class SplitCollectionsDialogComponent {
+   private readonly params = inject<SplitCollectionsDialogParams>(DIALOG_DATA);
+   private readonly dialogRef = inject<DialogRef<boolean>>(DialogRef);
+   private readonly splitCollections = inject(SplitCollectionsService);
++  private readonly splitPersonal = inject(SplitPersonalService);
+   private readonly passwordRepromptService = inject(PasswordRepromptService);
+   private readonly toastService = inject(ToastService);
+ 
+@@ -48,11 +53,15 @@ export class SplitCollectionsDialogComponent {
+   protected readonly first = this.logins[0];
+   protected readonly running = signal(false);
+   protected readonly done = signal(0);
++  /** Kount P8: the organisations a personal login may move to; empty for the organisation vault's split. */
++  protected readonly organizations = this.params.organizations ?? [];
++  protected readonly personal = this.params.organizations != null;
+ 
+   protected readonly formGroup = inject(FormBuilder).group({
+     pattern: ["item" as SplitPattern],
+     prefix: [""],
+     includeUsername: [true],
++    organizationId: [this.params.organizationId],
+   });
+ 
+   protected exampleName(pattern: SplitPattern): string {
+@@ -84,12 +93,13 @@ export class SplitCollectionsDialogComponent {
+       return;
+     }
+     this.running.set(true);
+-    const summary = await this.splitCollections.run(
+-      this.params.organizationId,
+-      this.logins,
+-      { pattern: this.pattern, prefix: this.prefix, includeUsername: this.includeUsername },
+-      (done) => this.done.set(done),
+-    );
++    const options = { pattern: this.pattern, prefix: this.prefix, includeUsername: this.includeUsername };
++    const onDone = (done: number) => this.done.set(done);
++    // Kount P8: from the individual vault each login is transferred to the chosen organisation instead.
++    const organizationId = this.formGroup.controls.organizationId.value ?? this.params.organizationId;
++    const summary = this.personal
++      ? await this.splitPersonal.run(organizationId, this.logins, options, onDone)
++      : await this.splitCollections.run(this.params.organizationId, this.logins, options, onDone);
+     this.showSummary(summary);
+     await this.dialogRef.close(true);
+   };
+@@ -144,3 +154,46 @@ export async function openSplitCollections(
+   );
+   return (await lastValueFrom(dialog.closed)) === true;
+ }
++
++/**
++ * Kount P8: opens the dialog for the individual vault's selection — its personal logins only (organisation items,
++ * other kinds, deleted and archived items are left alone). Resolves true when a run happened, so the vault reloads.
++ */
++export async function openSplitPersonal(
++  dialogService: DialogService,
++  toastService: ToastService,
++  organizations: Organization[],
++  items: CipherView[],
++): Promise<boolean> {
++  if (organizations.length === 0) {
++    toastService.showToast({
++      variant: "error",
++      message: "You lack the necessary permissions to perform this action.",
++    });
++    return false;
++  }
++  const logins = items.filter(
++    (item) =>
++      item.organizationId == null &&
++      item.type === CipherType.Login &&
++      !item.isDeleted &&
++      !CipherViewLikeUtils.isArchived(item),
++  );
++  if (logins.length === 0) {
++    toastService.showToast({ variant: "error", message: "Select at least one login of your own." });
++    return false;
++  }
++  const dialog = dialogService.open<boolean, SplitCollectionsDialogParams>(
++    SplitCollectionsDialogComponent,
++    {
++      data: {
++        organizationId: organizations[0].id as OrganizationId,
++        logins,
++        skipped: items.length - logins.length,
++        organizations,
++      },
++      disableClose: true,
++    },
++  );
++  return (await lastValueFrom(dialog.closed)) === true;
++}
+diff --git a/apps/web/src/app/admin-console/organizations/collections/kount/split-collections.service.ts b/apps/web/src/app/admin-console/organizations/collections/kount/split-collections.service.ts
+--- a/apps/web/src/app/admin-console/organizations/collections/kount/split-collections.service.ts
++++ b/apps/web/src/app/admin-console/organizations/collections/kount/split-collections.service.ts
+@@ -27,7 +27,7 @@ export interface SplitSummary {
+ }
+ 
+ /** One write's outcome. `read` decides "done": a 2xx with a body the next step cannot use is unknown. */
+-type Outcome<T> = { kind: "done"; value: T } | { kind: "refused" } | { kind: "unknown" };
++export type Outcome<T> = { kind: "done"; value: T } | { kind: "refused" } | { kind: "unknown" };
+ 
+ async function attempt<T>(
+   write: () => Promise<unknown>,
+@@ -106,7 +106,8 @@ export class SplitCollectionsService {
+       : `The vault refused to move it, and its new collection “${name}” could not be deleted: it is empty, so delete it by hand.`;
+   }
+ 
+-  private create(
++  /** Also the personal split's first write (split-personal.service.ts). */
++  create(
+     organizationId: OrganizationId,
+     name: string,
+     stamp: string,
+@@ -144,7 +145,8 @@ export class SplitCollectionsService {
+     );
+   }
+ 
+-  private async remove(organizationId: OrganizationId, collectionId: CollectionId): Promise<boolean> {
++  /** Also the personal split's cleanup after a refused move (split-personal.service.ts). */
++  async remove(organizationId: OrganizationId, collectionId: CollectionId): Promise<boolean> {
+     try {
+       await this.collectionAdminService.delete(organizationId, collectionId);
+       return true;
+diff --git a/apps/web/src/app/vault/individual-vault/vault.component.ts b/apps/web/src/app/vault/individual-vault/vault.component.ts
+--- a/apps/web/src/app/vault/individual-vault/vault.component.ts
++++ b/apps/web/src/app/vault/individual-vault/vault.component.ts
+@@ -127,6 +127,7 @@ import {
+ } from "@bitwarden/vault";
+ import { OrganizationWarningsService } from "@bitwarden/web-vault/app/billing/organizations/warnings/services";
+ 
++import { openSplitPersonal } from "../../admin-console/organizations/collections/kount/split-collections-dialog.component";
+ import {
+   CollectionDialogAction,
+   CollectionDialogTabType,
+@@ -659,6 +660,9 @@ export class VaultComponent<C extends CipherViewLike> implements OnInit, OnDestr
+           allCollections,
+           hasCiphers,
+           inTrash: filter.type === "trash",
++          // Kount: "One collection per item" for personal logins (apps/vaultwarden-kount, overlay/web P8).
++          splitPersonal: (ciphers, organizations) =>
++            openSplitPersonal(this.dialogService, this.toastService, organizations, ciphers),
+         }),
+       );
+   }
+diff --git a/libs/vault/src/components/vault-batch-bar/vault-batch-action.component.ts b/libs/vault/src/components/vault-batch-bar/vault-batch-action.component.ts
+--- a/libs/vault/src/components/vault-batch-bar/vault-batch-action.component.ts
++++ b/libs/vault/src/components/vault-batch-bar/vault-batch-action.component.ts
+@@ -101,6 +101,13 @@ export class VaultBatchActionComponent implements OnDestroy {
+         label: "One collection per item", // Kount: English, as in its dialog
+       });
+     }
++    if (this.service.canSplitPersonal()) {
++      actions.push({
++        action: this.service.splitPersonal.bind(this.service),
++        icon: "bwi-collection-shared",
++        label: "One collection per item", // Kount: the individual vault's twin of the entry above
++      });
++    }
+     if (this.service.canEditCollectionAccess()) {
+       actions.push({
+         action: this.service.bulkEditCollectionAccess.bind(this.service),
+diff --git a/libs/vault/src/services/vault-batch-bar.service.ts b/libs/vault/src/services/vault-batch-bar.service.ts
+--- a/libs/vault/src/services/vault-batch-bar.service.ts
++++ b/libs/vault/src/services/vault-batch-bar.service.ts
+@@ -14,6 +14,7 @@ import {
+ } from "rxjs";
+ 
+ import { OrganizationService } from "@bitwarden/common/admin-console/abstractions/organization/organization.service.abstraction";
++import { OrganizationUserStatusType } from "@bitwarden/common/admin-console/enums";
+ import { CollectionView, Unassigned } from "@bitwarden/common/admin-console/models/collections";
+ import { Organization } from "@bitwarden/common/admin-console/models/domain/organization";
+ import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
+@@ -24,6 +25,7 @@ import { uuidAsString } from "@bitwarden/common/platform/abstractions/sdk/sdk.se
+ import { CipherId, CollectionId, OrganizationId } from "@bitwarden/common/types/guid";
+ import { CipherArchiveService } from "@bitwarden/common/vault/abstractions/cipher-archive.service";
+ import { CipherService } from "@bitwarden/common/vault/abstractions/cipher.service";
++import { CipherType } from "@bitwarden/common/vault/enums";
+ import { CipherRepromptType } from "@bitwarden/common/vault/enums/cipher-reprompt-type";
+ import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
+ import { CipherAuthorizationService } from "@bitwarden/common/vault/services/cipher-authorization.service";
+@@ -92,6 +94,22 @@ export interface VaultBatchBarConfig {
+    * ciphers and resolves true when a run happened, so the vault reloads.
+    */
+   splitCollections?: (ciphers: CipherViewLike[]) => Promise<boolean>;
++  /**
++   * Kount: given only by the individual vault. Adds "One collection per item" for personal logins: it receives the
++   * selected ciphers, each read as a CipherView before anything is written, and the organisations a login may move
++   * to, and resolves true when a run happened, so the vault reloads.
++   */
++  splitPersonal?: (ciphers: CipherView[], organizations: Organization[]) => Promise<boolean>;
++}
++
++/** Kount: a login of the person's own, not deleted or archived — what "One collection per item" moves from the individual vault. */
++function isPersonalLogin(cipher: CipherViewLike): boolean {
++  return (
++    !cipher.organizationId &&
++    CipherViewLikeUtils.getType(cipher) === CipherType.Login &&
++    !CipherViewLikeUtils.isDeleted(cipher) &&
++    !CipherViewLikeUtils.isArchived(cipher)
++  );
+ }
+ 
+ /**
+@@ -442,6 +460,32 @@ export class VaultBatchBarService<C extends CipherViewLike> {
+       this.canAssignToCollections(),
+   );
+ 
++  /**
++   * Kount: the organisations a personal login may be split into — enabled, Confirmed, and the person may create
++   * collections and edit every item there (P7's own opener rule).
++   */
++  private readonly splitPersonalOrganizations = computed(() =>
++    this.allOrganizations().filter(
++      (o) =>
++        o.enabled &&
++        o.status === OrganizationUserStatusType.Confirmed &&
++        o.canCreateNewCollections &&
++        o.canEditAllCiphers,
++    ),
++  );
++
++  /**
++   * Kount: true when "One collection per item" is offered on personal logins — the individual vault gave it, the page is
++   * not the trash, a personal login is selected and the person has an organisation it may go to.
++   */
++  readonly canSplitPersonal = computed(
++    () =>
++      this.config().splitPersonal != null &&
++      !this.inTrash() &&
++      this.selectedCiphers().some(isPersonalLogin) &&
++      this.splitPersonalOrganizations().length > 0,
++  );
++
+   constructor() {
+     // Without the route filter, the host owns scope changes and clears the selection itself.
+     this.routedVaultFilterService?.filter$
+@@ -476,6 +520,40 @@ export class VaultBatchBarService<C extends CipherViewLike> {
+     this._completed$.next();
+   }
+ 
++  /**
++   * Kount: "One collection per item" on the selected personal logins; clears the selection and reloads after a run.
++   * Every selected item is read as a CipherView here, before the first write: after a refused move the cipher
++   * service's decrypted reads did not settle (apps/vaultwarden-kount/docs/spike-2026-11.md P6).
++   */
++  async splitPersonal(): Promise<void> {
++    const split = this.config().splitPersonal;
++    const ciphers = this.selectedCiphers();
++    if (split == null || ciphers.length === 0) {
++      return;
++    }
++    let views: CipherView[];
++    if (ciphers.some(CipherViewLikeUtils.isCipherListView)) {
++      const userId = await firstValueFrom(this.accountService.activeAccount$.pipe(getUserId));
++      views = await firstValueFrom(
++        this.cipherService
++          .cipherViews$(userId)
++          .pipe(
++            map(
++              (cipherViews) =>
++                cipherViews.filter((cv) => ciphers.some((c) => c.id === cv.id)) as CipherView[],
++            ),
++          ),
++      );
++    } else {
++      views = ciphers as unknown as CipherView[];
++    }
++    if (!(await split(views, this.splitPersonalOrganizations()))) {
++      return;
++    }
++    this.clearSelection();
++    this._completed$.next();
++  }
++
+   /** Archive the selected ciphers after confirmation. No-op if reprompt is cancelled. */
+   async bulkArchive(): Promise<void> {
+     const ciphers = this.selectedCiphers();

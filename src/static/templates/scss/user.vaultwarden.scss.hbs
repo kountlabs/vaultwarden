@@ -1,1 +1,80 @@
 /* See the wiki for examples and details: https://github.com/dani-garcia/vaultwarden/wiki/Customize-Vaultwarden-CSS */
+
+/*
+ * Kount Protect's look (apps/vaultwarden-kount, hunks/0005-kount-theme.patch; plan bulk-access-and-polish D13). Plain SCSS:
+ * no Handlebars expression may appear in this file (build/apply-guard.test.mjs). Colours, the mark and the favicon only —
+ * no wording, version, About, licence or attribution line is hidden. The selectors and variables are the web vault's
+ * (docs/spike-2026-11.md P7); this sheet is linked after the app's own, so an equal selector here wins.
+ */
+
+/* The marker the browser proofs read: the sheet is compiled compressed, which drops comments, so it is a rule. */
+:root {
+  --kount-theme: 1;
+
+  /* The brand scale every semantic brand colour points into: Kount Protect's teal (light buttons brand-700 #0f766e,
+     dark buttons brand-400 #2dd4bf). */
+  --color-brand-050: #f0fdfa;
+  --color-brand-100: #ccfbf1;
+  --color-brand-200: #99f6e4;
+  --color-brand-300: #5eead4;
+  --color-brand-400: #2dd4bf;
+  --color-brand-500: #14b8a6;
+  --color-brand-600: #0d9488;
+  --color-brand-700: #0f766e;
+  --color-brand-700-rgb: 15, 118, 110;
+  --color-brand-800: #115e59;
+  --color-brand-800-rgb: 17, 94, 89;
+  --color-brand-900: #134e4a;
+  --color-brand-950: #042f2e;
+  --color-brand-950-rgb: 4, 47, 46;
+}
+
+/* The older RGB colours and the navigation, light: Kount Protect's teal and its navy sidebar. */
+.theme_light {
+  --color-primary-100: 204 251 241;
+  --color-primary-600: 15 118 110;
+  --color-primary-700: 17 94 89;
+  --color-illustration-logo: 15 118 110;
+  --color-nav-bg-brand: #1b2845;
+  --color-nav-bg-primary: #1b2845;
+}
+
+/* Dark: the lighter teal, and Kount Protect's dark sidebar. */
+.theme_dark {
+  --color-primary-100: 19 78 74;
+  --color-primary-300: 17 94 89;
+  --color-primary-600: 45 212 191;
+  --color-primary-700: 153 246 228;
+  --color-nav-bg-brand: #0f1420;
+  --color-nav-bg-primary: #0f1420;
+}
+
+/* The sign-in page's logo: the Kount Protect mark and name in place of the inline Vaultwarden logo, which stays in the
+   page (transparent) so the link keeps its size and its accessible name. */
+bit-landing-header bit-svg {
+  background: url("../images/logo.svg") center / contain no-repeat;
+}
+
+.theme_dark bit-landing-header bit-svg {
+  background-image: url("../images/logo-white.svg");
+}
+
+bit-landing-header bit-svg svg {
+  opacity: 0;
+}
+
+/* The navigation's logo, on the dark navigation in both themes. The inline logo is absolutely placed, so the drawing goes
+   on the svg itself and its own shapes are made transparent: the open navigation's wide logo becomes the mark and name,
+   the collapsed navigation's icon the mark alone. */
+bit-nav-logo svg {
+  background: url("../images/icon-white.svg") center / contain no-repeat;
+}
+
+bit-nav-logo svg[viewBox="0 0 800 200"] {
+  background-image: url("../images/logo-white.svg");
+  background-position: left center;
+}
+
+bit-nav-logo svg > * {
+  opacity: 0;
+}
