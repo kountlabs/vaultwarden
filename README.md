@@ -1,12 +1,14 @@
-# Kount build of Vaultwarden — 1.37.5+kount.2
+# Kount build of Vaultwarden — 1.37.5+kount.3
 
-This branch (`kount/1.37.5`) and its tag (`1.37.5+kount.2`) are the complete corresponding source of the modified
-Vaultwarden that runs at vault.kount.com.au, offered under the GNU AGPL v3 (§13); the earlier builds' tag `1.37.5+kount.1`, branch
+This branch (`kount/1.37.5`) and its tag (`1.37.5+kount.3`) are the complete corresponding source of the modified
+Vaultwarden that runs at vault.kount.com.au, offered under the GNU AGPL v3 (§13); the earlier builds' tags `1.37.5+kount.1` and `1.37.5+kount.2`, branch
 `kount/1.37.4` and tags `1.37.4+kount.1` / `1.37.4+kount.2` stay. It is exactly upstream `dani-garcia/vaultwarden` at
 tag `1.37.5` (commit `6ed6921`) with Kount's patch set applied:
 
 - Bitwarden's public API for organisation members, collections and policies (`src/api/core/public_*.rs`,
-  `src/api/core/public.rs`), and organisation policies 11 and 12 served (`src/db/models/org_policy.rs`);
+  `src/api/core/public.rs`), and organisation policies 9, 11 and 12 served (`src/db/models/org_policy.rs`); policy 9
+  (the maximum vault timeout) is written by the public route with a strict data check, in one transaction that also
+  moves the revision of every member of the organisation (`src/api/core/public_policies.rs`);
 - the `KOUNT_PUBLIC_MEMBER_AUTO_ACCEPT` setting (`src/config.rs`);
 - the build changes that bundle Kount's web vault (`docker/Dockerfile.debian`, `.dockerignore`);
 - the Kount Protect look: the web vault's custom-CSS hook (`src/static/templates/scss/user.vaultwarden.scss.hbs`) and

@@ -41,7 +41,7 @@ pub enum OrgPolicyType {
     DisableSend = 6,
     SendOptions = 7,
     ResetPassword = 8,
-    // MaximumVaultTimeout = 9, // Not supported (Not AGPLv3 Licensed)
+    MaximumVaultTimeout = 9,  // Kount: served by the public route only with a strict data check; the clients enforce it
     // DisablePersonalVaultExport = 10, // Not supported (Not AGPLv3 Licensed)
     ActivateAutofill = 11,   // Kount (apps/vaultwarden-kount): served; the clients enforce it
     AutomaticAppLogIn = 12,  // Kount: served; the clients enforce it
