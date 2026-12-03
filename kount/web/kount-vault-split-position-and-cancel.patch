@@ -1,0 +1,142 @@
+Kount — "One collection per item": the second button in a person's own vault, and a dialog that closes before a run (plan
+kount-protect-operator-items-2026-12-02-vault-web A1–A4; P9).
+
+The bar: in the individual vault P8's entry comes before upstream's "Assign to collections", so with a personal login ticked
+the bar's buttons are "Add to folder" and "One collection per item", and "Assign to collections" goes under "Additional
+actions". The organisation vault's entry (P7's) stays where it is — already the second button there. No threshold, label or
+other entry changes, and the two entries still never appear in one bar.
+
+The dialog: both openers used to pass `disableClose: true`, so Cancel was dead, the cross was not drawn and Escape and a click
+outside did nothing — a person who changed their mind had to reload. Both now open it closable: until Create, Cancel, the
+cross, Escape and a click outside close it as "no run happened" (nothing sent, the ticks kept, no reload). From Create,
+`submit` sets the ref's `disableClose` before anything it awaits, so none of the four closes it and Cancel is shown
+disabled — a close in the moment before the master-password prompt opens would otherwise report "no run happened" while
+the run then started. A cancelled (or failed) prompt starts no run and leaves the dialog as closable as before Create. The
+run always ends by closing the dialog as "a run happened", also when it throws — then the error is reported once, through
+upstream's own reporter, before the close destroys the form (the submit directive's handler goes with it). What a run writes, its order, every stop and every
+toast are unchanged. Cut against the tree with A1, P5, P6, P7 and P8 applied; applied in name order after P8 (`position`
+sorts after `personal`). P7's and P8's patch files are not edited.
+
+diff --git a/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.ts b/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.ts
+--- a/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.ts
++++ b/apps/web/src/app/admin-console/organizations/collections/kount/split-collections-dialog.component.ts
+@@ -3,6 +3,8 @@ import { FormBuilder } from "@angular/forms";
+ import { lastValueFrom } from "rxjs";
+
+ import { Organization } from "@bitwarden/common/admin-console/models/domain/organization";
++import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
++import { ValidationService } from "@bitwarden/common/platform/abstractions/validation.service";
+ import { OrganizationId } from "@bitwarden/common/types/guid";
+ import { CipherType } from "@bitwarden/common/vault/enums";
+ import { CipherRepromptType } from "@bitwarden/common/vault/enums/cipher-reprompt-type";
+@@ -47,6 +49,8 @@ export class SplitCollectionsDialogComponent {
+   private readonly splitPersonal = inject(SplitPersonalService);
+   private readonly passwordRepromptService = inject(PasswordRepromptService);
+   private readonly toastService = inject(ToastService);
++  private readonly validationService = inject(ValidationService);
++  private readonly logService = inject(LogService);
+
+   protected readonly logins = this.params.logins;
+   protected readonly skipped = this.params.skipped;
+@@ -89,19 +93,39 @@ export class SplitCollectionsDialogComponent {
+
+   protected submit = async () => {
+     const protectedItem = this.logins.some((login) => login.reprompt !== CipherRepromptType.None);
+-    if (protectedItem && !(await this.passwordRepromptService.showPasswordPrompt())) {
++    // Kount P9: from Create until the run ends nothing closes the dialog (Cancel, the cross, Escape, a click outside):
++    // a close would report "no run happened" while a run went on unseen. A cancelled or failed master-password prompt
++    // starts no run, so it leaves the dialog closable again.
++    this.dialogRef.disableClose = true;
++    let passed = false;
++    try {
++      passed = !protectedItem || (await this.passwordRepromptService.showPasswordPrompt());
++    } finally {
++      if (!passed) {
++        this.dialogRef.disableClose = false;
++      }
++    }
++    if (!passed) {
+       return;
+     }
+     this.running.set(true);
+-    const options = { pattern: this.pattern, prefix: this.prefix, includeUsername: this.includeUsername };
+-    const onDone = (done: number) => this.done.set(done);
+-    // Kount P8: from the individual vault each login is transferred to the chosen organisation instead.
+-    const organizationId = this.formGroup.controls.organizationId.value ?? this.params.organizationId;
+-    const summary = this.personal
+-      ? await this.splitPersonal.run(organizationId, this.logins, options, onDone)
+-      : await this.splitCollections.run(this.params.organizationId, this.logins, options, onDone);
+-    this.showSummary(summary);
+-    await this.dialogRef.close(true);
++    try {
++      const options = { pattern: this.pattern, prefix: this.prefix, includeUsername: this.includeUsername };
++      const onDone = (done: number) => this.done.set(done);
++      // Kount P8: from the individual vault each login is transferred to the chosen organisation instead.
++      const organizationId = this.formGroup.controls.organizationId.value ?? this.params.organizationId;
++      const summary = this.personal
++        ? await this.splitPersonal.run(organizationId, this.logins, options, onDone)
++        : await this.splitCollections.run(this.params.organizationId, this.logins, options, onDone);
++      this.showSummary(summary);
++    } catch (error) {
++      // Kount P9: reported here, as the submit directive would: the close below destroys the form and its handler.
++      this.logService.error(`Async submit exception: ${error}`);
++      this.validationService.showError(error);
++    } finally {
++      // Kount P9: a run always ends by closing the dialog as "a run happened", so the vault reloads.
++      await this.dialogRef.close(true);
++    }
+   };
+
+   private showSummary({ done, total, stop }: SplitSummary): void {
+@@ -149,7 +173,8 @@ export async function openSplitCollections(
+         logins,
+         skipped: items.length - logins.length,
+       },
+-      disableClose: true,
++      // Kount P9: closable until Create; submit() closes every way out from then until the run ends.
++      disableClose: false,
+     },
+   );
+   return (await lastValueFrom(dialog.closed)) === true;
+@@ -192,7 +217,8 @@ export async function openSplitPersonal(
+         skipped: items.length - logins.length,
+         organizations,
+       },
+-      disableClose: true,
++      // Kount P9: closable until a run starts, as the organisation vault's opener above.
++      disableClose: false,
+     },
+   );
+   return (await lastValueFrom(dialog.closed)) === true;
+diff --git a/libs/vault/src/components/vault-batch-bar/vault-batch-action.component.ts b/libs/vault/src/components/vault-batch-bar/vault-batch-action.component.ts
+--- a/libs/vault/src/components/vault-batch-bar/vault-batch-action.component.ts
++++ b/libs/vault/src/components/vault-batch-bar/vault-batch-action.component.ts
+@@ -85,6 +85,14 @@ export class VaultBatchActionComponent implements OnDestroy {
+         label: this.i18nService.t("addToFolder"),
+       });
+     }
++    // Kount P9: in the individual vault the split comes before "Assign to collections", so it is a button there.
++    if (this.service.canSplitPersonal()) {
++      actions.push({
++        action: this.service.splitPersonal.bind(this.service),
++        icon: "bwi-collection-shared",
++        label: "One collection per item", // Kount: the individual vault's twin of the organisation vault's entry
++      });
++    }
+     if (this.service.canAssignToCollections()) {
+       actions.push({
+         action: this.service.bulkAssignToCollections.bind(this.service),
+@@ -101,13 +109,6 @@ export class VaultBatchActionComponent implements OnDestroy {
+         label: "One collection per item", // Kount: English, as in its dialog
+       });
+     }
+-    if (this.service.canSplitPersonal()) {
+-      actions.push({
+-        action: this.service.splitPersonal.bind(this.service),
+-        icon: "bwi-collection-shared",
+-        label: "One collection per item", // Kount: the individual vault's twin of the entry above
+-      });
+-    }
+     if (this.service.canEditCollectionAccess()) {
+       actions.push({
+         action: this.service.bulkEditCollectionAccess.bind(this.service),

@@ -1,7 +1,7 @@
-# Kount build of Vaultwarden — 1.37.5+kount.3
+# Kount build of Vaultwarden — 1.37.5+kount.4
 
-This branch (`kount/1.37.5`) and its tag (`1.37.5+kount.3`) are the complete corresponding source of the modified
-Vaultwarden that runs at vault.kount.com.au, offered under the GNU AGPL v3 (§13); the earlier builds' tags `1.37.5+kount.1` and `1.37.5+kount.2`, branch
+This branch (`kount/1.37.5`) and its tag (`1.37.5+kount.4`) are the complete corresponding source of the modified
+Vaultwarden that runs at vault.kount.com.au, offered under the GNU AGPL v3 (§13); the earlier builds' tags `1.37.5+kount.1`, `1.37.5+kount.2` and `1.37.5+kount.3`, branch
 `kount/1.37.4` and tags `1.37.4+kount.1` / `1.37.4+kount.2` stay. It is exactly upstream `dani-garcia/vaultwarden` at
 tag `1.37.5` (commit `6ed6921`) with Kount's patch set applied:
 
@@ -16,11 +16,13 @@ tag `1.37.5` (commit `6ed6921`) with Kount's patch set applied:
   [`kount/copy-assets.sh`](kount/copy-assets.sh).
 
 The image also bundles a web vault built from Bitwarden's clients (GPL-3.0) at `v2026.10.1` (the commit
-`dani-garcia/bw_web_builds` `v2026.10.1` names) with Kount's five web-vault patches, which are committed beside the
+`dani-garcia/bw_web_builds` `v2026.10.1` names) with Kount's six web-vault patches, which are committed beside the
 server source in [`kount/web/`](kount/web/): the editable collection External ID in the admin console, the
 organisation vault's prefilled "New item" link, the "New collection…" entry in the add form's Collections list, the
-admin console's "One collection per item" action on the organisation vault's batch bar, and the same action on a
-person's own vault, which moves each selected login into the organisation and a collection of its own.
+admin console's "One collection per item" action on the organisation vault's batch bar, the same action on a
+person's own vault, which moves each selected login into the organisation and a collection of its own, and the
+placement and closing of that action: in a person's own vault it is the batch bar's second button, and its dialog can be
+closed (Cancel, the close cross, Escape, a click outside) until a run starts, but by nothing while a run is in progress.
 
 > The vault at vault.kount.com.au runs a modified Vaultwarden. Its complete source code is available at
 > https://github.com/kountlabs/vaultwarden — the tag matching the version shown on the vault's admin
